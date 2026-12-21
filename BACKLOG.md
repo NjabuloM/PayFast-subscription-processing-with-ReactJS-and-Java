@@ -44,7 +44,7 @@ PR #1 established the baseline: server-generated payment references, passphrase-
 
 ### PAY-01 — Introduce explicit, validated checkout DTOs (P0 · M)
 
-**Problem:** `/shop/newsstand/checkout` currently accepts `SubscriptionDTO`, which also declares server-owned fields (`reference`, `payFastToken`, `createDate`). `@CrossOrigin(origins = "*")` is applied at controller level.
+**Original problem** — `/shop/newsstand/checkout` accepted `SubscriptionDTO`, which also declared server-owned fields (`reference`, `payFastToken`, `createDate`). The controller allowed all browser origins.
 
 **Work:**
 - Introduce `CheckoutRequest` with only `magazineId`, `paymentFrequency`, `emailAddress`, and optional `firstName` / `lastName`.
@@ -55,12 +55,12 @@ PR #1 established the baseline: server-generated payment references, passphrase-
 - Restrict CORS to configured frontend origins; avoid wildcard origins as the default.
 
 **Acceptance criteria:**
-- [ ] A valid checkout request returns the documented signed form without any merchant passphrase or PayFast token.
-- [ ] Missing/invalid email, magazine ID, or frequency returns HTTP 400 with actionable field errors; nonexistent magazines return HTTP 404.
-- [ ] Client-supplied `reference`, `payFastToken`, `status`, `amount`, or other server-owned fields cannot influence the persisted subscription or signed PayFast payload.
-- [ ] The unauthenticated legacy subscribe route is removed, disabled, or protected; a regression test proves it cannot bypass normal checkout.
-- [ ] CORS is controlled by environment-specific configuration; local frontend access works without permitting arbitrary origins by default.
-- [ ] API contract tests cover success, validation errors, and tampering attempts.
+- [x] A valid checkout request returns the documented signed form without any merchant passphrase or PayFast token.
+- [x] Missing/invalid email, magazine ID, or frequency returns HTTP 400 with actionable field errors; nonexistent magazines return HTTP 404.
+- [x] Client-supplied `reference`, `payFastToken`, `status`, `amount`, or other server-owned fields cannot influence the persisted subscription or signed PayFast payload.
+- [x] The unauthenticated legacy subscribe route is removed, disabled, or protected; a regression test proves it cannot bypass normal checkout.
+- [x] CORS is controlled by environment-specific configuration; local frontend access works without permitting arbitrary origins by default.
+- [x] API contract tests cover success, validation errors, and tampering attempts.
 
 ### PAY-02 — Make payment confirmation an explicit stateful UI (P0 · M)
 
