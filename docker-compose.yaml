@@ -6,6 +6,7 @@ services:
       - 8080:8080
     # Taken from your shell or a .env file next to this compose file
     environment:
+      - FRONTEND_ORIGINS=${FRONTEND_ORIGINS:-http://localhost:3000}
       - MERCHANT_ID
       - MERCHANT_KEY
       - PASS_PHRASE

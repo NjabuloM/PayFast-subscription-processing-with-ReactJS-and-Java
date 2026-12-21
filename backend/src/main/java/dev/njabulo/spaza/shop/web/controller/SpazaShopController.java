@@ -1,16 +1,12 @@
 package dev.njabulo.spaza.shop.web.controller;
 
 import dev.njabulo.spaza.shop.common.SubscriptionPlan;
-import dev.njabulo.spaza.shop.persistence.dto.SubscriptionDTO;
 import dev.njabulo.spaza.shop.persistence.model.Magazine;
-import dev.njabulo.spaza.shop.persistence.model.Subscription;
 import dev.njabulo.spaza.shop.persistence.service.ShopService;
 
-import org.modelmapper.ModelMapper;
 import org.payment.gateway.PayFastProviderUtility;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -22,7 +18,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-@CrossOrigin(origins = "*", maxAge = 3600) //http://localhost:3000
 @RestController
 @RequestMapping("/shop")
 public class SpazaShopController {
@@ -30,11 +25,8 @@ public class SpazaShopController {
 
     private final ShopService shopService;
 
-    private ModelMapper modelMapper;
-
-    public SpazaShopController(ShopService shopService, ModelMapper modelMapper) {
+    public SpazaShopController(ShopService shopService) {
         this.shopService = shopService;
-        this.modelMapper = modelMapper;
     }
 
     @GetMapping("/newsstand")
@@ -55,45 +47,6 @@ public class SpazaShopController {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(shopService.getPlans(magazine));
-    }
-
-    @PostMapping("/newsstand/subscribe")
-    public ResponseEntity<SubscriptionDTO> addSubscription(@RequestBody SubscriptionDTO subscriptionDto) {
-        Subscription subscription = modelMapper.map(subscriptionDto, Subscription.class);
-        Subscription savedSubscription = shopService.addSubscription(subscription);
-
-        SubscriptionDTO subscriptionDTO = modelMapper.map(savedSubscription, SubscriptionDTO.class);
-        return ResponseEntity.accepted().body(subscriptionDTO);
-    }
-
-    /**
-     * Saves a PENDING subscription and returns the signed form the browser posts to PayFast:
-     * {@code {"action": "<PayFast process URL>", "fields": [...]}}.
-     */
-    @PostMapping("/newsstand/checkout")
-    public ResponseEntity<Object> checkout(@RequestBody SubscriptionDTO subscriptionDto) {
-        if (subscriptionDto.getEmailAddress() == null || subscriptionDto.getEmailAddress().isBlank()) {
-            return ResponseEntity.badRequest().body(Map.of("Error", "An email address is required"));
-        }
-        if (subscriptionDto.getPaymentFrequency() == null) {
-            return ResponseEntity.badRequest().body(Map.of("Error", "Choose a billing option (MONTHLY or ANNUALLY)"));
-        }
-
-        //Get product detail
-        Magazine magazine = shopService.getMagazineById(subscriptionDto.getMagazineId());
-        if (magazine == null) {
-            return ResponseEntity.status(HttpStatus.EXPECTATION_FAILED)
-                    .body("{\"Error\": \"Request could not be processed. Please contact Admin\"}");
-        }
-
-        //The price comes from the server; the client only chooses the billing option
-        SubscriptionPlan plan = SubscriptionPlan.of(magazine.getPrice(), subscriptionDto.getPaymentFrequency());
-
-        //Save the subscription (PENDING) first, so that PayFast's notification can be matched back to it
-        Subscription subscription = shopService.addSubscription(
-                modelMapper.map(subscriptionDto, Subscription.class), plan);
-
-        return ResponseEntity.accepted().body(shopService.generateCheckoutForm(subscription, magazine, plan));
     }
 
     /**

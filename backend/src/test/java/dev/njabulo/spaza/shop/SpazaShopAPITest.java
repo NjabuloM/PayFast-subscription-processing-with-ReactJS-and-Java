@@ -9,11 +9,13 @@ import dev.njabulo.spaza.shop.persistence.dao.SubscriptionDAO;
 import dev.njabulo.spaza.shop.persistence.model.PaymentNotification;
 import dev.njabulo.spaza.shop.persistence.model.Subscription;
 import dev.njabulo.spaza.shop.persistence.service.ShopService;
+import dev.njabulo.spaza.shop.web.dto.SubscriptionStatusResponse;
 import org.apache.http.HttpResponse;
 import org.apache.http.HttpStatus;
 import org.apache.http.NameValuePair;
 import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpOptions;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpUriRequest;
 import org.apache.http.entity.ContentType;
@@ -24,6 +26,9 @@ import org.apache.http.util.EntityUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.payment.gateway.PayFastProviderUtility;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,11 +45,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 @ExtendWith(SpringExtension.class)
 @SpringBootTest(classes = SpazaDemoApplication.class,
         webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT,
         properties = {
+                "FRONTEND_ORIGINS=http://localhost:3000,https://reader.example",
                 "payfast.merchant-id=" + SpazaShopAPITest.MERCHANT_ID,
                 "payfast.merchant-key=46f0cd694581a",
                 "payfast.pass-phrase=" + SpazaShopAPITest.PASSPHRASE,
@@ -98,24 +105,13 @@ class SpazaShopAPITest {
     }
 
     @Test
-    void givenASubscription_whenTaken_anAcceptedReplyIsReceived() throws IOException {
-        //Given
-        final HttpPost httpPost = new HttpPost(HOST + "/shop/newsstand/subscribe");
-        httpPost.setHeader("Content-Type", ContentType.APPLICATION_JSON.getMimeType());
-        StringEntity requestEntity = new StringEntity("""
-                {
-                    "magazineId": 1,
-                    "emailAddress": "joe@soap.net",
-                    "paymentFrequency": "MONTHLY"
-                }
+    void legacySubscribeCannotCreateASubscription() throws IOException {
+        long before = subscriptionDAO.count();
+        HttpResponse response = postJson("/shop/newsstand/subscribe", """
+                {"magazineId":1,"emailAddress":"joe@soap.net","paymentFrequency":"MONTHLY"}
                 """);
-        httpPost.setEntity(requestEntity);
-
-        //When
-        HttpResponse subscribeResponse = HttpClientBuilder.create().build().execute(httpPost);
-
-        //Then
-        Assertions.assertEquals(HttpStatus.SC_ACCEPTED, subscribeResponse.getStatusLine().getStatusCode());
+        Assertions.assertEquals(HttpStatus.SC_NOT_FOUND, response.getStatusLine().getStatusCode());
+        Assertions.assertEquals(before, subscriptionDAO.count());
     }
 
     // ---------------------------------------------------------------- plans and checkout
@@ -146,7 +142,12 @@ class SpazaShopAPITest {
         Assertions.assertEquals("https://sandbox.payfast.co.za/eng/process", checkoutForm.get("action").asText());
         Assertions.assertEquals(32, form.get("signature").length());
         Assertions.assertFalse(form.containsKey("passphrase"));
+        Assertions.assertFalse(form.containsKey("token"));
+        Assertions.assertFalse(body.contains("payFastToken"));
         Assertions.assertFalse(body.contains(PASSPHRASE));
+        Assertions.assertEquals("Joe", form.get("name_first"));
+        Assertions.assertEquals("Soap", form.get("name_last"));
+        Assertions.assertEquals("joe@soap.net", form.get("email_address"));
         Assertions.assertEquals(MERCHANT_ID, form.get("merchant_id"));
         Assertions.assertEquals("44.90", form.get("amount"));
         Assertions.assertEquals("44.90", form.get("recurring_amount"));
@@ -183,21 +184,130 @@ class SpazaShopAPITest {
     }
 
     @Test
-    void givenCheckoutWithoutEmail_thenABadRequestIsReturned() throws IOException {
+    void checkoutIgnoresServerOwnedFieldsAndAllowsOmittedNames() throws Exception {
         HttpResponse response = postJson("/shop/newsstand/checkout", """
-                { "magazineId": 1, "firstName": "Joe", "lastName": "Soap", "paymentFrequency": "MONTHLY" }
+                {"magazineId":1,"emailAddress":"joe@soap.net","paymentFrequency":"MONTHLY",
+                 "id":999999,"reference":"client-ref","payFastToken":"client-token","status":"ACTIVE",
+                 "amount":0.01,"createDate":"2000-01-01T00:00:00","merchant_id":"client-merchant",
+                 "m_payment_id":"client-ref","recurring_amount":"0.01","signature":"client-signature"}
                 """);
-
-        Assertions.assertEquals(HttpStatus.SC_BAD_REQUEST, response.getStatusLine().getStatusCode());
+        Assertions.assertEquals(HttpStatus.SC_ACCEPTED, response.getStatusLine().getStatusCode());
+        String body = EntityUtils.toString(response.getEntity());
+        Assertions.assertFalse(body.contains("client-"));
+        Map<String, String> form = toMap(JSON.readTree(body).get("fields"));
+        Assertions.assertEquals(MERCHANT_ID, form.get("merchant_id"));
+        Assertions.assertEquals("44.90", form.get("amount"));
+        Assertions.assertEquals("44.90", form.get("recurring_amount"));
+        // The returned, ordered fields must be the ones the server signed.
+        String signed = PayFastProviderUtility.buildItnParameterString(form) + "&passphrase=" + PASSPHRASE;
+        Assertions.assertEquals(md5(signed), form.get("signature"));
+        String reference = form.get("m_payment_id");
+        UUID.fromString(reference);
+        Subscription saved = subscriptionDAO.findByReference(reference).orElseThrow();
+        Assertions.assertNotEquals(999999, saved.getId());
+        Assertions.assertNotEquals(2000, saved.getCreateDate().getYear());
+        Assertions.assertNull(saved.getPayFastToken());
+        Assertions.assertEquals(SubscriptionStatus.PENDING, saved.getStatus());
+        Assertions.assertEquals(new BigDecimal("44.90"), saved.getAmount());
     }
 
     @Test
-    void givenCheckoutWithoutABillingOption_thenABadRequestIsReturned() throws IOException {
-        HttpResponse response = postJson("/shop/newsstand/checkout", """
-                { "magazineId": 1, "emailAddress": "joe@soap.net" }
-                """);
+    void missingFieldsReturnAllRequiredFieldErrors() throws IOException {
+        JsonNode errors = rejectedCheckout("{}", HttpStatus.SC_BAD_REQUEST);
+        Assertions.assertEquals(JSON.readTree("""
+                {"emailAddress":"Enter a valid email address of up to 250 characters.",
+                 "magazineId":"Enter a positive integer for magazineId.",
+                 "paymentFrequency":"Choose MONTHLY or ANNUALLY."}
+                """), errors);
+    }
 
-        Assertions.assertEquals(HttpStatus.SC_BAD_REQUEST, response.getStatusLine().getStatusCode());
+    static Stream<Arguments> invalidFields() {
+        return Stream.of(
+                Arguments.of("emailAddress", "   "), Arguments.of("emailAddress", "bad-email"),
+                Arguments.of("magazineId", 0), Arguments.of("magazineId", -1),
+                Arguments.of("magazineId", 1.5), Arguments.of("magazineId", "invalid"),
+                Arguments.of("paymentFrequency", "WEEKLY"), Arguments.of("paymentFrequency", ""),
+                Arguments.of("paymentFrequency", 0), Arguments.of("paymentFrequency", "1"),
+                Arguments.of("firstName", "a".repeat(151)), Arguments.of("lastName", "b".repeat(151)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidFields")
+    void invalidInputIdentifiesTheFieldWithoutSaving(String field, Object value) throws IOException {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("magazineId", CAR);
+        request.put("emailAddress", "joe@soap.net");
+        request.put("paymentFrequency", "MONTHLY");
+        request.put(field, value);
+        JsonNode errors = rejectedCheckout(JSON.writeValueAsString(request), HttpStatus.SC_BAD_REQUEST);
+        Assertions.assertFalse(errors.path(field).asText().isBlank(), errors::toString);
+    }
+
+    @Test
+    void malformedBodyHasASafeError() throws IOException {
+        for (String json : List.of("{", """
+                {"magazineId":1,"emailAddress":"joe@soap.net","paymentFrequency":"MONTHLY"} {}
+                """)) {
+            JsonNode errors = rejectedCheckout(json, HttpStatus.SC_BAD_REQUEST);
+            Assertions.assertEquals("Provide a valid JSON checkout object.", errors.path("body").asText());
+        }
+    }
+
+    @Test
+    void unknownMagazineReturnsNotFoundWithoutSaving() throws IOException {
+        JsonNode errors = rejectedCheckout("""
+                {"magazineId":999999,"emailAddress":"joe@soap.net","paymentFrequency":"MONTHLY"}
+                """, HttpStatus.SC_NOT_FOUND);
+        Assertions.assertEquals("Magazine not found.", errors.path("magazineId").asText());
+    }
+
+    private JsonNode rejectedCheckout(String json, int expectedStatus) throws IOException {
+        long before = subscriptionDAO.count();
+        HttpResponse response = postJson("/shop/newsstand/checkout", json);
+        Assertions.assertEquals(expectedStatus, response.getStatusLine().getStatusCode());
+        Assertions.assertEquals(before, subscriptionDAO.count());
+        JsonNode body = JSON.readTree(EntityUtils.toString(response.getEntity()));
+        Assertions.assertFalse(body.path("Error").asText().isBlank());
+        return body.path("fieldErrors");
+    }
+
+    @Test
+    void publicStatusContainsOnlyTheStatus() throws IOException {
+        SubscriptionStatusResponse response = new SubscriptionStatusResponse(SubscriptionStatus.ACTIVE);
+        Assertions.assertEquals("{\"status\":\"ACTIVE\"}", JSON.writeValueAsString(response));
+    }
+
+    @Test
+    void checkoutPreflightAllowsOnlyConfiguredOrigins() throws IOException {
+        for (String origin : List.of("http://localhost:3000", "https://reader.example")) {
+            HttpResponse allowed = preflight(origin);
+            Assertions.assertEquals(HttpStatus.SC_OK, allowed.getStatusLine().getStatusCode());
+            Assertions.assertEquals(origin, allowed.getFirstHeader("Access-Control-Allow-Origin").getValue());
+        }
+        HttpResponse blocked = preflight("https://untrusted.example");
+        Assertions.assertEquals(HttpStatus.SC_FORBIDDEN, blocked.getStatusLine().getStatusCode());
+        Assertions.assertFalse(blocked.containsHeader("Access-Control-Allow-Origin"));
+    }
+
+    private static HttpResponse preflight(String origin) throws IOException {
+        HttpOptions request = new HttpOptions(HOST + "/shop/newsstand/checkout");
+        request.setHeader("Origin", origin);
+        request.setHeader("Access-Control-Request-Method", "POST");
+        request.setHeader("Access-Control-Request-Headers", "content-type");
+        return HttpClientBuilder.create().build().execute(request);
+    }
+
+    @Test
+    void checkoutFromUntrustedOriginDoesNotSave() throws IOException {
+        long before = subscriptionDAO.count();
+        HttpPost request = new HttpPost(HOST + "/shop/newsstand/checkout");
+        request.setHeader("Origin", "https://untrusted.example");
+        request.setEntity(new StringEntity("""
+                {"magazineId":1,"emailAddress":"joe@soap.net","paymentFrequency":"MONTHLY"}
+                """, ContentType.APPLICATION_JSON));
+        HttpResponse response = HttpClientBuilder.create().build().execute(request);
+        Assertions.assertEquals(HttpStatus.SC_FORBIDDEN, response.getStatusLine().getStatusCode());
+        Assertions.assertEquals(before, subscriptionDAO.count());
     }
 
     // ---------------------------------------------------------------- notifications (ITN)

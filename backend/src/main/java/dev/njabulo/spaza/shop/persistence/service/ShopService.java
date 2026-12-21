@@ -12,6 +12,7 @@ import dev.njabulo.spaza.shop.persistence.model.Magazine;
 import dev.njabulo.spaza.shop.persistence.model.PaymentNotification;
 import dev.njabulo.spaza.shop.persistence.model.Subscription;
 import dev.njabulo.spaza.shop.web.dto.CheckoutForm;
+import dev.njabulo.spaza.shop.web.dto.CheckoutRequest;
 import org.payment.gateway.ElementKeyValuePair;
 import org.payment.gateway.PayFastItnValidator;
 import org.payment.gateway.PayFastProvider;
@@ -70,25 +71,23 @@ public class ShopService {
      * to PayFast as m_payment_id and comes back on every ITN, which is how notifications are matched to it.
      */
     @Transactional
-    public Subscription addSubscription(Subscription subscription) {
+    public CheckoutForm checkout(CheckoutRequest request, Magazine magazine) {
+        SubscriptionPlan plan = SubscriptionPlan.of(magazine.getPrice(), request.paymentFrequency());
+        Subscription subscription = new Subscription();
+        subscription.setMagazineId(magazine.getId());
+        subscription.setEmailAddress(request.emailAddress());
+        subscription.setFirstName(request.firstName());
+        subscription.setLastName(request.lastName());
         subscription.setReference(UUID.randomUUID().toString());
         subscription.setStatus(SubscriptionStatus.PENDING);
         subscription.setPayFastToken(null); //Only PayFast hands out tokens, via the ITN
         subscription.setCreateDate(LocalDateTime.now());
-        return subscriptionDAO.saveAndFlush(subscription);
-    }
-
-    /**
-     * Saves a PENDING subscription for the chosen plan, fixing the amount PayFast will charge per cycle.
-     */
-    @Transactional
-    public Subscription addSubscription(Subscription subscription, SubscriptionPlan plan) {
         subscription.setPaymentFrequency(plan.frequency());
         subscription.setAmount(plan.amount());
-        return addSubscription(subscription);
+        return generateCheckoutForm(subscriptionDAO.saveAndFlush(subscription), magazine, plan);
     }
 
-    public CheckoutForm generateCheckoutForm(Subscription subscription, Magazine magazine, SubscriptionPlan plan) {
+    private CheckoutForm generateCheckoutForm(Subscription subscription, Magazine magazine, SubscriptionPlan plan) {
         String planName = plan.frequency() == FrequencyType.ANNUALLY ? "Annual" : "Monthly";
 
         //Collate subscription data
